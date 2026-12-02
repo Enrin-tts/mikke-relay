@@ -451,8 +451,8 @@ export default function MikkeRelayPage() {
   const [toastText, setToastText] = useState<string | null>(null);
 
   const [prefecture, setPrefecture] = useState<string>('宮城県');
-  const [cityWard, setCityWard] = useState<string>('仙台市 太白区');
-  const [townCounty, setTownCounty] = useState<string>('長町');
+  const [cityWard, setCityWard] = useState<string>('');
+  const [townCounty, setTownCounty] = useState<string>('');
   const [customTownCounty, setCustomTownCounty] = useState<string>('');
   const [chome, setChome] = useState<string>('指定しない');
   const [customAreaText, setCustomAreaText] = useState<string>('');
