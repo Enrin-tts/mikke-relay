@@ -1027,6 +1027,15 @@ export default function MikkeRelayPage() {
                           </span>
                         )}
                       </div>
+                      <div className="flex justify-end">
+  <button
+    type="button"
+    onClick={() => handleDeletePost(post.id)}
+    className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-bold hover:bg-rose-100"
+  >
+    削除
+  </button>
+</div>
 
                       <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4">
                         <div className="space-y-2">
