@@ -524,15 +524,31 @@ export default function MikkeRelayPage() {
     '目撃情報を教えていただき、本当にありがとうございます！'
   );
   const [sentThanksPostIds, setSentThanksPostIds] = useState<Record<string, boolean>>({});
-  const handleDeletePost = (postId: string) => {
-    if (!window.confirm('この投稿を削除しますか？')) return;
-    setPosts((prev) => prev.filter((item) => item.id !== postId));
-    if (activePostId === postId) {
-      deletePostFromSupabase(postId);
-      setActivePostId(null);
-    }
-    setToastText('投稿を削除しました');
-  };
+ const handleDeletePost = async (postId: string) => {
+  if (!getMyPostIds().includes(postId)) {
+    setToastText("自分が投稿した内容のみ削除できます");
+    return;
+  }
+
+  if (!window.confirm("この投稿を削除しますか？")) return;
+
+  setPosts((prev) => {
+    const next = prev.filter((item) => item.id !== postId);
+    try {
+      localStorage.setItem(STORAGE_KEYS.posts, JSON.stringify(next));
+    } catch {}
+    return next;
+  });
+
+  removeMyPostId(postId);
+
+  if (activePostId === postId) {
+    setActivePostId(null);
+  }
+
+  await deletePostFromSupabase(postId);
+  setToastText("投稿を削除しました！");
+};
   useEffect(() => {
     try {
       const savedPosts = localStorage.getItem(STORAGE_KEYS.posts);
@@ -580,6 +596,32 @@ export default function MikkeRelayPage() {
       // Ignore storage quota error
     }
   }, [hydrated, posts, points, thankYouLogs, verifiedPostIds, sentThanksPostIds]);
+  const MY_POST_IDS_KEY = "mikke_relay_my_post_ids";
+
+function getMyPostIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(MY_POST_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function addMyPostId(postId: string) {
+  if (typeof window === "undefined" || !postId) return;
+  const current = getMyPostIds();
+  if (!current.includes(postId)) {
+    localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify([...current, postId]));
+  }
+}
+
+function removeMyPostId(postId: string) {
+  if (typeof window === "undefined") return;
+  const next = getMyPostIds().filter((id) => id !== postId);
+  localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify(next));
+}
 
   const rankInfo = useMemo(() => getRankInfo(points), [points]);
 
@@ -758,6 +800,7 @@ export default function MikkeRelayPage() {
     };
 
     setPosts((prev) => [created, ...prev]);
+    addMyPostId(created.id);
     setPoints((prev) => prev + gainedPt);
     setNewTitle('');
     setCustomTownCounty('');
