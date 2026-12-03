@@ -475,7 +475,14 @@ export default function MikkeRelayPage() {
     '目撃情報を教えていただき、本当にありがとうございます！'
   );
   const [sentThanksPostIds, setSentThanksPostIds] = useState<Record<string, boolean>>({});
-
+  const handleDeletePost = (postId: string) => {
+    if (!window.confirm('この投稿を削除しますか？')) return;
+    setPosts((prev) => prev.filter((item) => item.id !== postId));
+    if (activePostId === postId) {
+      setActivePostId(null);
+    }
+    setToastText('投稿を削除しました');
+  };
   useEffect(() => {
     try {
       const savedPosts = localStorage.getItem(STORAGE_KEYS.posts);
@@ -1728,7 +1735,13 @@ export default function MikkeRelayPage() {
                     {activePost.detailSpot}
                   </p>
                 </div>
-
+　　　　　　　　　<button
+      type="button"
+      onClick={() => activePost && handleDeletePost(activePost.id)}
+      className="mt-3 w-full py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold hover:bg-rose-100"
+    >
+      この投稿を削除する
+    </button>
                 <div className="bg-white rounded-2xl p-3.5 border border-orange-100 space-y-3">
                   <p className="text-xs font-extrabold text-stone-700">
                     1対1チャット（発見者：{activePost.finderName}）
