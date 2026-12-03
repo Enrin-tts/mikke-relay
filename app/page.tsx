@@ -28,6 +28,8 @@ import {
   Image as ImageIcon,
   Tag,
   Inbox,
+  Lock,
+  Trash2,
 } from 'lucide-react';
 
 const SUPABASE_URL =
@@ -123,6 +125,7 @@ interface SightingPost {
   photoUrls: string[];
   featureTags: string[];
   featureHint: string;
+  finderPasscode?: string;
   finderName: string;
   messages: ChatMessage[];
 }
@@ -491,7 +494,7 @@ function readImageAsCompressedDataUrl(file: File, maxSize = 960): Promise<string
   });
 }
 
-function getMyPostIds(): string[] {
+function readMyPostIds(): string[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(MY_POST_IDS_KEY);
@@ -502,23 +505,10 @@ function getMyPostIds(): string[] {
   }
 }
 
-function addMyPostId(postId: string) {
-  if (typeof window === 'undefined' || !postId) return;
-  const current = getMyPostIds();
-  if (!current.includes(postId)) {
-    localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify([...current, postId]));
-  }
-}
-
-function removeMyPostId(postId: string) {
-  if (typeof window === 'undefined') return;
-  const next = getMyPostIds().filter((id) => id !== postId);
-  localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify(next));
-}
-
 export default function MikkeRelayPage() {
-  const [activeTab, setActiveTab] = useState<'search' | 'post' | 'rank'>('search');
+  const [activeTab, setActiveTab] = useState<'search' | 'post' | 'rank' | 'inbox'>('search');
   const [posts, setPosts] = useState<SightingPost[]>([]);
+  const [myPostIds, setMyPostIds] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<'すべて' | Category>('すべて');
   const [searchQuery, setSearchQuery] = useState('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -541,21 +531,27 @@ export default function MikkeRelayPage() {
   const [newTitle, setNewTitle] = useState('');
   const [newFeatureTags, setNewFeatureTags] = useState<string[]>([]);
   const [newFeatureHint, setNewFeatureHint] = useState('');
+  const [newFinderPasscode, setNewFinderPasscode] = useState('');
   const [newPhotoDataUrls, setNewPhotoDataUrls] = useState<string[]>([]);
 
+  // 持ち主側モーダル用
   const [activePostId, setActivePostId] = useState<string | null>(null);
   const [answerInput, setAnswerInput] = useState('');
   const [selectedVerifyTags, setSelectedVerifyTags] = useState<string[]>([]);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [verifiedPostIds, setVerifiedPostIds] = useState<Record<string, boolean>>({});
   const [chatInput, setChatInput] = useState('');
-  const [senderRole, setSenderRole] = useState<'owner' | 'finder'>('owner');
   const [thanksMessageInput, setThanksMessageInput] = useState(
     '目撃情報を教えていただき、本当にありがとうございます！'
   );
   const [sentThanksPostIds, setSentThanksPostIds] = useState<Record<string, boolean>>({});
 
-  // トーストは必ず3秒で自動消去（単一管理）
+  // 投稿者メッセージタブ用（合言葉照合＆発見者返信）
+  const [passcodeUnlockInput, setPasscodeUnlockInput] = useState('');
+  const [passcodeUnlockError, setPasscodeUnlockError] = useState<string | null>(null);
+  const [finderReplyInputs, setFinderReplyInputs] = useState<Record<string, string>>({});
+
+  // トーストは必ず3秒で自動消去
   useEffect(() => {
     if (!toastText) return;
     const timer = window.setTimeout(() => {
@@ -564,7 +560,7 @@ export default function MikkeRelayPage() {
     return () => window.clearTimeout(timer);
   }, [toastText]);
 
-  // 初期データ読み込み（localStorage + Supabase）
+  // 初期データ読み込み
   useEffect(() => {
     try {
       const savedPosts = localStorage.getItem(STORAGE_KEYS.posts);
@@ -573,12 +569,15 @@ export default function MikkeRelayPage() {
       const savedVerified = localStorage.getItem(STORAGE_KEYS.verified);
       const savedSentThanks = localStorage.getItem(STORAGE_KEYS.sentThanks);
 
+      setMyPostIds(readMyPostIds());
       if (savedPosts) setPosts(JSON.parse(savedPosts));
+
       fetchPostsFromSupabase().then((remotePosts) => {
         if (Array.isArray(remotePosts) && remotePosts.length > 0) {
           setPosts(remotePosts as SightingPost[]);
         }
       });
+
       if (savedPoints) setPoints(Number(savedPoints) || 0);
       if (savedThanks) setThankYouLogs(JSON.parse(savedThanks));
       if (savedVerified) setVerifiedPostIds(JSON.parse(savedVerified));
@@ -593,11 +592,12 @@ export default function MikkeRelayPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // 状態保存（localStorage + Supabase）
+  // 状態保存
   useEffect(() => {
     if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEYS.posts, JSON.stringify(posts));
+      localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify(myPostIds));
       if (Array.isArray(posts)) {
         posts.forEach((p) => {
           if (p && typeof p.id === 'string') {
@@ -612,10 +612,18 @@ export default function MikkeRelayPage() {
     } catch {
       // Ignore storage quota error
     }
-  }, [hydrated, posts, points, thankYouLogs, verifiedPostIds, sentThanksPostIds]);
+  }, [hydrated, posts, myPostIds, points, thankYouLogs, verifiedPostIds, sentThanksPostIds]);
 
   const showToast = (msg: string) => {
     setToastText(msg);
+  };
+
+  const registerMyPostId = (postId: string) => {
+    setMyPostIds((prev) => (prev.includes(postId) ? prev : [...prev, postId]));
+  };
+
+  const unregisterMyPostId = (postId: string) => {
+    setMyPostIds((prev) => prev.filter((id) => id !== postId));
   };
 
   const rankInfo = useMemo(() => getRankInfo(points), [points]);
@@ -625,19 +633,21 @@ export default function MikkeRelayPage() {
     [posts, activePostId]
   );
 
-  // 全投稿のメッセージ一覧（発見者・持ち主のやり取りを一覧で確認できる用）
-  const allMessageThreads = useMemo(() => {
-    return posts
-      .filter((p) => p.status !== 'つながった' && Array.isArray(p.messages) && p.messages.length > 0)
-      .map((p) => ({
-        postId: p.id,
-        title: p.title,
-        area: p.area,
-        category: p.category,
-        finderName: p.finderName,
-        messages: p.messages,
-      }));
-  }, [posts]);
+  // 投稿者本人のみ閲覧できる自分の投稿一覧（解決済みも含め履歴確認可・返信可）
+  const myOwnedPosts = useMemo(() => {
+    return posts.filter((p) => myPostIds.includes(p.id));
+  }, [posts, myPostIds]);
+
+  // 持ち主からのメッセージ件数合計（バッジ表示用）
+  const incomingOwnerMessageCount = useMemo(() => {
+    return myOwnedPosts.reduce((sum, p) => {
+      if (p.status === 'つながった') return sum;
+      const ownerMsgs = Array.isArray(p.messages)
+        ? p.messages.filter((m) => m.sender === 'owner').length
+        : 0;
+      return sum + ownerMsgs;
+    }, 0);
+  }, [myOwnedPosts]);
 
   const cityWardChoices = useMemo(
     () => CITY_WARD_OPTIONS[prefecture] ?? ['手入力で指定'],
@@ -714,7 +724,7 @@ export default function MikkeRelayPage() {
   );
 
   const handleDeletePost = async (postId: string) => {
-    if (!getMyPostIds().includes(postId)) {
+    if (!myPostIds.includes(postId)) {
       showToast('自分が投稿した内容のみ削除できます');
       return;
     }
@@ -729,14 +739,14 @@ export default function MikkeRelayPage() {
       return next;
     });
 
-    removeMyPostId(postId);
+    unregisterMyPostId(postId);
 
     if (activePostId === postId) {
       setActivePostId(null);
     }
 
     await deletePostFromSupabase(postId);
-    showToast('投稿を削除しました！');
+    showToast('投稿を削除しました');
   };
 
   const handlePrefectureChange = (nextPref: string) => {
@@ -821,6 +831,7 @@ export default function MikkeRelayPage() {
       photoUrls: newPhotoDataUrls,
       featureTags: newFeatureTags,
       featureHint: newFeatureHint.trim(),
+      finderPasscode: newFinderPasscode.trim() || undefined,
       finderName: '目撃者',
       messages: [
         {
@@ -835,7 +846,7 @@ export default function MikkeRelayPage() {
     };
 
     setPosts((prev) => [created, ...prev]);
-    addMyPostId(created.id);
+    registerMyPostId(created.id);
     setPoints((prev) => prev + gainedPt);
     setNewTitle('');
     setCustomTownCounty('');
@@ -844,6 +855,7 @@ export default function MikkeRelayPage() {
     setPlaceMemo('');
     setNewFeatureTags([]);
     setNewFeatureHint('');
+    setNewFinderPasscode('');
     setNewPhotoDataUrls([]);
     setActiveTab('search');
     showToast(
@@ -912,12 +924,13 @@ export default function MikkeRelayPage() {
     }
   };
 
-  const handleSendChat = (e: React.FormEvent) => {
+  // 持ち主側チャット送信
+  const handleSendOwnerChat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePost || !chatInput.trim()) return;
     const msg: ChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      sender: senderRole,
+      sender: 'owner',
       text: chatInput.trim(),
       time: 'たった今',
     };
@@ -927,11 +940,58 @@ export default function MikkeRelayPage() {
       )
     );
     setChatInput('');
-    showToast(
-      senderRole === 'finder'
-        ? '発見者（目撃者）としてメッセージを送信しました'
-        : '持ち主としてメッセージを送信しました'
+    showToast('目撃者へメッセージを送信しました');
+  };
+
+  // 投稿者（発見者）側チャット返信
+  const handleSendFinderReply = (postId: string) => {
+    const draft = (finderReplyInputs[postId] ?? '').trim();
+    if (!draft) return;
+
+    const msg: ChatMessage = {
+      id: `msg-finder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sender: 'finder',
+      text: draft,
+      time: 'たった今',
+    };
+
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId ? { ...p, messages: [...p.messages, msg] } : p
+      )
     );
+    setFinderReplyInputs((prev) => ({ ...prev, [postId]: '' }));
+    showToast('持ち主へ返信を送信しました');
+  };
+
+  // 合言葉または投稿IDでの投稿者照合（別端末から開く用）
+  const handleUnlockFinderPosts = (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = passcodeUnlockInput.trim();
+    if (!key) {
+      setPasscodeUnlockError('投稿時に設定した合言葉、または投稿IDを入力してください');
+      return;
+    }
+
+    const matched = posts.filter(
+      (p) =>
+        (p.finderPasscode && p.finderPasscode === key) ||
+        p.id === key
+    );
+
+    if (matched.length === 0) {
+      setPasscodeUnlockError('一致する投稿が見つかりませんでした');
+      return;
+    }
+
+    setMyPostIds((prev) => {
+      const next = new Set(prev);
+      matched.forEach((p) => next.add(p.id));
+      return Array.from(next);
+    });
+    setPasscodeUnlockInput('');
+    setPasscodeUnlockError(null);
+    showToast(`${matched.length}件の投稿者メッセージを開放しました`);
   };
 
   const handleSendThanks = () => {
@@ -1032,6 +1092,23 @@ export default function MikkeRelayPage() {
               <Trophy className="w-4 h-4" />
               <span>ランク・ありがとう</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('inbox')}
+              className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold transition ${
+                activeTab === 'inbox'
+                  ? 'bg-white text-orange-600 shadow-xs'
+                  : 'text-stone-600 hover:text-stone-800'
+              }`}
+            >
+              <Inbox className="w-4 h-4" />
+              <span>投稿者メッセージ</span>
+              {incomingOwnerMessageCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold leading-none">
+                  {incomingOwnerMessageCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       </header>
@@ -1122,6 +1199,7 @@ export default function MikkeRelayPage() {
                   const meta = CATEGORY_META[post.category];
                   const coverPhoto = post.photoUrls[0];
                   const extraPhotoCount = Math.max(0, post.photoUrls.length - 1);
+                  const isMine = myPostIds.includes(post.id);
                   return (
                     <article
                       key={post.id}
@@ -1177,17 +1255,22 @@ export default function MikkeRelayPage() {
                         )}
                       </div>
 
-                      <div className="px-4 pt-2.5 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePost(post.id)}
-                          className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-bold hover:bg-rose-100"
-                        >
-                          削除
-                        </button>
-                      </div>
+                      {isMine && (
+                        <div className="px-4 pt-2.5 flex items-center justify-between">
+                          <span className="text-[10px] font-bold text-orange-600 bg-orange-50 border border-orange-200/70 px-2 py-0.5 rounded-full">
+                            あなたの投稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePost(post.id)}
+                            className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-bold hover:bg-rose-100"
+                          >
+                            削除
+                          </button>
+                        </div>
+                      )}
 
-                      <div className="p-4 sm:p-5 pt-2 flex-1 flex flex-col justify-between gap-4">
+                      <div className="p-4 sm:p-5 pt-3 flex-1 flex flex-col justify-between gap-4">
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <span
@@ -1234,7 +1317,7 @@ export default function MikkeRelayPage() {
                             className="flex-1 py-2.5 px-3 rounded-2xl bg-gradient-to-r from-orange-400 to-rose-400 hover:from-orange-500 hover:to-rose-500 text-white text-xs font-extrabold transition shadow-xs flex items-center justify-center gap-1.5"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
-                            <span>照合・チャット ({post.messages.length})</span>
+                            <span>持ち主照合・連絡</span>
                           </button>
                         </div>
                       </div>
@@ -1243,58 +1326,6 @@ export default function MikkeRelayPage() {
                 })}
               </div>
             )}
-
-            {/* 発見者・持ち主のメッセージ一覧（受信・送信ログを一目で確認できるセクション） */}
-            <section className="bg-white rounded-3xl p-4 sm:p-5 border border-orange-100 shadow-xs space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Inbox className="w-4 h-4 text-orange-500" />
-                  <h2 className="text-sm font-extrabold text-stone-800">
-                    メッセージ一覧（発見者・持ち主のやり取り）
-                  </h2>
-                </div>
-                <span className="text-[11px] font-bold text-stone-500">
-                  {allMessageThreads.length}件の投稿
-                </span>
-              </div>
-
-              {allMessageThreads.length === 0 ? (
-                <p className="text-xs text-stone-400 py-2">
-                  まだメッセージ履歴はありません。投稿の「照合・チャット」からやり取りできます。
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {allMessageThreads.map((thread) => {
-                    const lastMsg = thread.messages[thread.messages.length - 1];
-                    return (
-                      <div
-                        key={thread.postId}
-                        className="p-3 rounded-2xl bg-[#FFFDF9] border border-orange-100 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="text-xs font-extrabold text-stone-800 truncate">
-                            {thread.title}（{thread.area}）
-                          </p>
-                          <p className="text-xs text-stone-600 truncate">
-                            <span className="font-bold text-orange-600 mr-1">
-                              {lastMsg?.sender === 'finder' ? `発見者(${thread.finderName})` : '持ち主'}:
-                            </span>
-                            {lastMsg?.text}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => openPostModal(thread.postId)}
-                          className="shrink-0 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold transition"
-                        >
-                          開く ({thread.messages.length})
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
           </div>
         )}
 
@@ -1593,7 +1624,7 @@ export default function MikkeRelayPage() {
 
               <details className="bg-amber-50/60 rounded-2xl p-3.5 border border-amber-200/70">
                 <summary className="text-xs font-extrabold text-amber-900 cursor-pointer select-none">
-                  品名・照合ヒントを追加する（任意・タップで開く）
+                  品名・照合ヒント・別端末用の合言葉を設定する（任意・タップで開く）
                 </summary>
                 <div className="mt-3 space-y-3">
                   <div>
@@ -1643,6 +1674,19 @@ export default function MikkeRelayPage() {
                       value={newFeatureHint}
                       onChange={(e) => setNewFeatureHint(e.target.value)}
                       placeholder="例：猫のキーホルダー"
+                      className="w-full px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                      別端末でも投稿者メッセージを見る合言葉（任意・4桁数字や好きな言葉）
+                    </label>
+                    <input
+                      type="text"
+                      value={newFinderPasscode}
+                      onChange={(e) => setNewFinderPasscode(e.target.value)}
+                      placeholder="例：1234 や 仙台駅メモ（設定しなくてもこの端末では自動表示）"
                       className="w-full px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
                     />
                   </div>
@@ -1776,14 +1820,192 @@ export default function MikkeRelayPage() {
             </section>
           </div>
         )}
+
+        {activeTab === 'inbox' && (
+          <div className="max-w-3xl mx-auto space-y-5">
+            <section className="bg-white rounded-3xl p-5 sm:p-6 border border-orange-100 shadow-xs space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                    <Inbox className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-extrabold text-stone-800">
+                      投稿者メッセージ（発見者専用）
+                    </h2>
+                    <p className="text-xs text-stone-500">
+                      自分が投稿した目撃情報に届いた持ち主からの連絡を確認・返信できます
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full shrink-0">
+                  照合済み {myOwnedPosts.length}件
+                </span>
+              </div>
+
+              {/* 別端末から開くための合言葉照合フォーム */}
+              <form
+                onSubmit={handleUnlockFinderPosts}
+                className="bg-orange-50/60 rounded-2xl p-3.5 border border-orange-100 space-y-2"
+              >
+                <p className="text-xs font-bold text-stone-700 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-orange-500" />
+                  <span>別スマホ・PCから開く場合（合言葉で投稿者照合）</span>
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={passcodeUnlockInput}
+                    onChange={(e) => setPasscodeUnlockInput(e.target.value)}
+                    placeholder="投稿時に設定した合言葉を入力..."
+                    className="flex-1 px-3.5 py-2 rounded-xl bg-white border border-orange-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-300"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold shrink-0"
+                  >
+                    照合する
+                  </button>
+                </div>
+                {passcodeUnlockError && (
+                  <p className="text-xs font-bold text-rose-500">{passcodeUnlockError}</p>
+                )}
+              </form>
+            </section>
+
+            {myOwnedPosts.length === 0 ? (
+              <div className="bg-white rounded-3xl p-8 text-center border border-orange-100 space-y-3">
+                <p className="text-sm font-extrabold text-stone-700">
+                  まだ照合された自分の投稿がありません
+                </p>
+                <p className="text-xs text-stone-500 max-w-md mx-auto leading-relaxed">
+                  この端末で「3秒で目撃投稿」を行うと自動的にここへ表示されます。別の端末で投稿した場合は上の欄に合言葉を入れて照合してください。
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {myOwnedPosts.map((post) => {
+                  const isResolved = post.status === 'つながった';
+                  return (
+                    <section
+                      key={post.id}
+                      className="bg-white rounded-3xl p-5 border border-orange-100 shadow-xs space-y-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                                isResolved
+                                  ? 'bg-emerald-500 text-white'
+                                  : post.status === '照合中'
+                                  ? 'bg-amber-400 text-stone-900'
+                                  : 'bg-orange-500 text-white'
+                              }`}
+                            >
+                              {post.status}
+                            </span>
+                            <span className="text-xs font-bold text-stone-500">
+                              {post.category}
+                            </span>
+                            {post.finderPasscode && (
+                              <span className="text-[10px] font-bold bg-stone-100 text-stone-600 px-2 py-0.5 rounded-full">
+                                合言葉設定あり
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="text-base font-extrabold text-stone-800">
+                            {post.title}
+                          </h3>
+                          <p className="text-xs text-stone-500 flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            <span>{post.area}</span>
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePost(post.id)}
+                          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>削除</span>
+                        </button>
+                      </div>
+
+                      <div className="bg-[#FFFDF9] rounded-2xl p-3.5 border border-orange-100 space-y-2.5 max-h-64 overflow-y-auto">
+                        {post.messages.map((m) => (
+                          <div
+                            key={m.id}
+                            className={`p-2.5 rounded-2xl text-xs max-w-[88%] ${
+                              m.sender === 'finder'
+                                ? 'ml-auto bg-emerald-600 text-white'
+                                : 'bg-orange-50 text-stone-800 border border-orange-200/80'
+                            }`}
+                          >
+                            <p className="text-[10px] font-bold opacity-85 mb-0.5">
+                              {m.sender === 'finder' ? 'あなた（発見者）' : '持ち主からの連絡'}
+                            </p>
+                            <p className="leading-relaxed break-words">{m.text}</p>
+                            <span
+                              className={`block text-[10px] mt-1 ${
+                                m.sender === 'finder' ? 'text-emerald-100' : 'text-stone-400'
+                              }`}
+                            >
+                              {m.time}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {isResolved ? (
+                        <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                          ✓ 持ち主とつながりました（解決済み・一覧からは非表示中）
+                        </p>
+                      ) : (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSendFinderReply(post.id);
+                          }}
+                          className="flex gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={finderReplyInputs[post.id] ?? ''}
+                            onChange={(e) =>
+                              setFinderReplyInputs((prev) => ({
+                                ...prev,
+                                [post.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="持ち主へ返信する（例：自販機の右横のベンチ下にあります）..."
+                            className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#FFFDF9] border border-emerald-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                          />
+                          <button
+                            type="submit"
+                            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1 shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>返信</span>
+                          </button>
+                        </form>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-orange-100 px-2 py-2">
-        <div className="max-w-md mx-auto grid grid-cols-3 gap-1">
+        <div className="max-w-md mx-auto grid grid-cols-4 gap-1">
           <button
             type="button"
             onClick={() => setActiveTab('search')}
-            className={`py-2 rounded-2xl flex flex-col items-center gap-0.5 text-xs font-extrabold transition ${
+            className={`py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-extrabold transition ${
               activeTab === 'search'
                 ? 'bg-orange-50 text-orange-600'
                 : 'text-stone-500'
@@ -1795,7 +2017,7 @@ export default function MikkeRelayPage() {
           <button
             type="button"
             onClick={() => setActiveTab('post')}
-            className={`py-2 rounded-2xl flex flex-col items-center gap-0.5 text-xs font-extrabold transition ${
+            className={`py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-extrabold transition ${
               activeTab === 'post'
                 ? 'bg-orange-50 text-orange-600'
                 : 'text-stone-500'
@@ -1807,7 +2029,7 @@ export default function MikkeRelayPage() {
           <button
             type="button"
             onClick={() => setActiveTab('rank')}
-            className={`py-2 rounded-2xl flex flex-col items-center gap-0.5 text-xs font-extrabold transition ${
+            className={`py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-extrabold transition ${
               activeTab === 'rank'
                 ? 'bg-orange-50 text-orange-600'
                 : 'text-stone-500'
@@ -1815,6 +2037,23 @@ export default function MikkeRelayPage() {
           >
             <Award className="w-4 h-4" />
             <span>ランク</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('inbox')}
+            className={`relative py-2 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-extrabold transition ${
+              activeTab === 'inbox'
+                ? 'bg-orange-50 text-orange-600'
+                : 'text-stone-500'
+            }`}
+          >
+            <Inbox className="w-4 h-4" />
+            <span>メッセージ</span>
+            {incomingOwnerMessageCount > 0 && (
+              <span className="absolute top-1 right-3 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-extrabold">
+                {incomingOwnerMessageCount}
+              </span>
+            )}
           </button>
         </div>
       </nav>
@@ -1951,44 +2190,20 @@ export default function MikkeRelayPage() {
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => activePost && handleDeletePost(activePost.id)}
-                  className="w-full py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold hover:bg-rose-100"
-                >
-                  この投稿を削除する
-                </button>
+                {myPostIds.includes(activePost.id) && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePost(activePost.id)}
+                    className="w-full py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold hover:bg-rose-100"
+                  >
+                    この投稿を削除する
+                  </button>
+                )}
 
                 <div className="bg-white rounded-2xl p-3.5 border border-orange-100 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-extrabold text-stone-700">
-                      メッセージ一覧（発見者：{activePost.finderName}）
-                    </p>
-                    <div className="inline-flex rounded-xl bg-orange-50 p-0.5 border border-orange-200/70 text-[10px] font-bold">
-                      <button
-                        type="button"
-                        onClick={() => setSenderRole('owner')}
-                        className={`px-2 py-1 rounded-lg transition ${
-                          senderRole === 'owner'
-                            ? 'bg-orange-500 text-white'
-                            : 'text-stone-600'
-                        }`}
-                      >
-                        持ち主として送る
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSenderRole('finder')}
-                        className={`px-2 py-1 rounded-lg transition ${
-                          senderRole === 'finder'
-                            ? 'bg-emerald-600 text-white'
-                            : 'text-stone-600'
-                        }`}
-                      >
-                        発見者として送る
-                      </button>
-                    </div>
-                  </div>
+                  <p className="text-xs font-extrabold text-stone-700">
+                    1対1チャット（目撃者：{activePost.finderName}）
+                  </p>
 
                   <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                     {activePost.messages.map((m) => (
@@ -2001,9 +2216,9 @@ export default function MikkeRelayPage() {
                         }`}
                       >
                         <p className="text-[10px] font-bold opacity-80 mb-0.5">
-                          {m.sender === 'owner' ? '持ち主' : `発見者（${activePost.finderName}）`}
+                          {m.sender === 'owner' ? 'あなた（持ち主）' : `目撃者（${activePost.finderName}）`}
                         </p>
-                        <p>{m.text}</p>
+                        <p className="leading-relaxed break-words">{m.text}</p>
                         <span
                           className={`block text-[10px] mt-1 ${
                             m.sender === 'owner' ? 'text-orange-100' : 'text-stone-400'
@@ -2015,16 +2230,12 @@ export default function MikkeRelayPage() {
                     ))}
                   </div>
 
-                  <form onSubmit={handleSendChat} className="flex gap-2">
+                  <form onSubmit={handleSendOwnerChat} className="flex gap-2">
                     <input
                       type="text"
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
-                      placeholder={
-                        senderRole === 'finder'
-                          ? '発見者として返信・補足を書く...'
-                          : '持ち主としてメッセージを送る...'
-                      }
+                      placeholder="目撃者にメッセージを送る..."
                       className="flex-1 px-3.5 py-2 rounded-xl bg-[#FFFDF9] border border-orange-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-300"
                     />
                     <button
