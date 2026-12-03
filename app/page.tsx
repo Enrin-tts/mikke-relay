@@ -563,6 +563,13 @@ export default function MikkeRelayPage() {
         setPosts(remotePosts as never);
       }
     });
+      useEffect(() => {
+  if (!toastText) return;
+  const timer = window.setTimeout(() => {
+    setToastText("");
+  }, 3000);
+  return () => window.clearTimeout(timer);
+}, [toastText]);
       if (savedPoints) setPoints(Number(savedPoints) || 0);
       if (savedThanks) setThankYouLogs(JSON.parse(savedThanks));
       if (savedVerified) setVerifiedPostIds(JSON.parse(savedVerified));
@@ -1077,7 +1084,9 @@ function removeMyPostId(postId: string) {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredPosts.map((post) => {
+                 {filteredPosts
+        .filter((post) => post.status !== 'つながった')
+        .map((post) => {
                   const meta = CATEGORY_META[post.category];
                   const coverPhoto = post.photoUrls[0];
                   const extraPhotoCount = Math.max(0, post.photoUrls.length - 1);
