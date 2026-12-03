@@ -27,9 +27,12 @@ import {
   Trophy,
   Image as ImageIcon,
   Tag,
+  Inbox,
 } from 'lucide-react';
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://czqjksvkhgmochxanhb.supabase.co";
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+
+const SUPABASE_URL =
+  process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://czqjksvkhgmochxanhb.supabase.co';
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
 async function fetchPostsFromSupabase() {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
@@ -40,7 +43,7 @@ async function fetchPostsFromSupabase() {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
       },
-      cache: "no-store",
+      cache: 'no-store',
     }
   );
   if (!res.ok) return null;
@@ -51,12 +54,12 @@ async function fetchPostsFromSupabase() {
 async function upsertPostToSupabase(post: { id: string }) {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
   await fetch(`${SUPABASE_URL}/rest/v1/posts?on_conflict=id`, {
-    method: "POST",
+    method: 'POST',
     headers: {
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      "Content-Type": "application/json",
-      Prefer: "resolution=merge-duplicates,return=minimal",
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal',
     },
     body: JSON.stringify({
       id: post.id,
@@ -69,11 +72,11 @@ async function upsertPostToSupabase(post: { id: string }) {
 async function deletePostFromSupabase(postId: string) {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
   await fetch(`${SUPABASE_URL}/rest/v1/posts?id=eq.${encodeURIComponent(postId)}`, {
-    method: "DELETE",
+    method: 'DELETE',
     headers: {
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      Prefer: "return=minimal",
+      Prefer: 'return=minimal',
     },
   });
 }
@@ -131,6 +134,9 @@ const STORAGE_KEYS = {
   verified: 'mikke_relay_verified_v1',
   sentThanks: 'mikke_relay_sent_thanks_v1',
 };
+
+const MY_POST_IDS_KEY = 'mikke_relay_my_post_ids';
+const MAX_PHOTOS = 3;
 
 const PREFECTURES = [
   '宮城県',
@@ -485,7 +491,30 @@ function readImageAsCompressedDataUrl(file: File, maxSize = 960): Promise<string
   });
 }
 
-const MAX_PHOTOS = 3;
+function getMyPostIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(MY_POST_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function addMyPostId(postId: string) {
+  if (typeof window === 'undefined' || !postId) return;
+  const current = getMyPostIds();
+  if (!current.includes(postId)) {
+    localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify([...current, postId]));
+  }
+}
+
+function removeMyPostId(postId: string) {
+  if (typeof window === 'undefined') return;
+  const next = getMyPostIds().filter((id) => id !== postId);
+  localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify(next));
+}
 
 export default function MikkeRelayPage() {
   const [activeTab, setActiveTab] = useState<'search' | 'post' | 'rank'>('search');
@@ -520,35 +549,22 @@ export default function MikkeRelayPage() {
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [verifiedPostIds, setVerifiedPostIds] = useState<Record<string, boolean>>({});
   const [chatInput, setChatInput] = useState('');
+  const [senderRole, setSenderRole] = useState<'owner' | 'finder'>('owner');
   const [thanksMessageInput, setThanksMessageInput] = useState(
     '目撃情報を教えていただき、本当にありがとうございます！'
   );
   const [sentThanksPostIds, setSentThanksPostIds] = useState<Record<string, boolean>>({});
- const handleDeletePost = async (postId: string) => {
-  if (!getMyPostIds().includes(postId)) {
-    setToastText("自分が投稿した内容のみ削除できます");
-    return;
-  }
 
-  if (!window.confirm("この投稿を削除しますか？")) return;
+  // トーストは必ず3秒で自動消去（単一管理）
+  useEffect(() => {
+    if (!toastText) return;
+    const timer = window.setTimeout(() => {
+      setToastText(null);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [toastText]);
 
-  setPosts((prev) => {
-    const next = prev.filter((item) => item.id !== postId);
-    try {
-      localStorage.setItem(STORAGE_KEYS.posts, JSON.stringify(next));
-    } catch {}
-    return next;
-  });
-
-  removeMyPostId(postId);
-
-  if (activePostId === postId) {
-    setActivePostId(null);
-  }
-
-  await deletePostFromSupabase(postId);
-  setToastText("投稿を削除しました！");
-};
+  // 初期データ読み込み（localStorage + Supabase）
   useEffect(() => {
     try {
       const savedPosts = localStorage.getItem(STORAGE_KEYS.posts);
@@ -559,17 +575,10 @@ export default function MikkeRelayPage() {
 
       if (savedPosts) setPosts(JSON.parse(savedPosts));
       fetchPostsFromSupabase().then((remotePosts) => {
-      if (Array.isArray(remotePosts) && remotePosts.length > 0) {
-        setPosts(remotePosts as never);
-      }
-    });
-      useEffect(() => {
-  if (!toastText) return;
-  const timer = window.setTimeout(() => {
-    setToastText("");
-  }, 3000);
-  return () => window.clearTimeout(timer);
-}, [toastText]);
+        if (Array.isArray(remotePosts) && remotePosts.length > 0) {
+          setPosts(remotePosts as SightingPost[]);
+        }
+      });
       if (savedPoints) setPoints(Number(savedPoints) || 0);
       if (savedThanks) setThankYouLogs(JSON.parse(savedThanks));
       if (savedVerified) setVerifiedPostIds(JSON.parse(savedVerified));
@@ -584,17 +593,18 @@ export default function MikkeRelayPage() {
     return () => window.clearInterval(timer);
   }, []);
 
+  // 状態保存（localStorage + Supabase）
   useEffect(() => {
     if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEYS.posts, JSON.stringify(posts));
       if (Array.isArray(posts)) {
-      posts.forEach((p: { id?: string }) => {
-        if (p && typeof p.id === "string") {
-          upsertPostToSupabase(p as { id: string });
-        }
-      });
-    }
+        posts.forEach((p) => {
+          if (p && typeof p.id === 'string') {
+            upsertPostToSupabase(p);
+          }
+        });
+      }
       localStorage.setItem(STORAGE_KEYS.points, String(points));
       localStorage.setItem(STORAGE_KEYS.thanks, JSON.stringify(thankYouLogs));
       localStorage.setItem(STORAGE_KEYS.verified, JSON.stringify(verifiedPostIds));
@@ -603,32 +613,10 @@ export default function MikkeRelayPage() {
       // Ignore storage quota error
     }
   }, [hydrated, posts, points, thankYouLogs, verifiedPostIds, sentThanksPostIds]);
-  const MY_POST_IDS_KEY = "mikke_relay_my_post_ids";
 
-function getMyPostIds(): string[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(MY_POST_IDS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function addMyPostId(postId: string) {
-  if (typeof window === "undefined" || !postId) return;
-  const current = getMyPostIds();
-  if (!current.includes(postId)) {
-    localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify([...current, postId]));
-  }
-}
-
-function removeMyPostId(postId: string) {
-  if (typeof window === "undefined") return;
-  const next = getMyPostIds().filter((id) => id !== postId);
-  localStorage.setItem(MY_POST_IDS_KEY, JSON.stringify(next));
-}
+  const showToast = (msg: string) => {
+    setToastText(msg);
+  };
 
   const rankInfo = useMemo(() => getRankInfo(points), [points]);
 
@@ -636,6 +624,20 @@ function removeMyPostId(postId: string) {
     () => posts.find((p) => p.id === activePostId) ?? null,
     [posts, activePostId]
   );
+
+  // 全投稿のメッセージ一覧（発見者・持ち主のやり取りを一覧で確認できる用）
+  const allMessageThreads = useMemo(() => {
+    return posts
+      .filter((p) => p.status !== 'つながった' && Array.isArray(p.messages) && p.messages.length > 0)
+      .map((p) => ({
+        postId: p.id,
+        title: p.title,
+        area: p.area,
+        category: p.category,
+        finderName: p.finderName,
+        messages: p.messages,
+      }));
+  }, [posts]);
 
   const cityWardChoices = useMemo(
     () => CITY_WARD_OPTIONS[prefecture] ?? ['手入力で指定'],
@@ -694,11 +696,47 @@ function removeMyPostId(postId: string) {
   const hasDetailMemo = combinedDetailSpot.length > 0;
   const earnedPreviewPoints = hasDetailMemo ? 8 : 5;
 
-  const showToast = (msg: string) => {
-    setToastText(msg);
-    window.setTimeout(() => {
-      setToastText((prev) => (prev === msg ? null : prev));
-    }, 3200);
+  // 「つながった」を除外した一覧対象
+  const visiblePosts = useMemo(() => {
+    return posts.filter((post) => {
+      if (post.status === 'つながった') return false;
+      const matchesCat =
+        selectedCategory === 'すべて' || post.category === selectedCategory;
+      const searchableBlob = `${post.area} ${post.title} ${post.category} ${post.detailSpot}`;
+      const matchesQuery = matchesFlexibleSearch(searchQuery, searchableBlob);
+      return matchesCat && matchesQuery;
+    });
+  }, [posts, selectedCategory, searchQuery]);
+
+  const activePostsCount = useMemo(
+    () => posts.filter((p) => p.status !== 'つながった').length,
+    [posts]
+  );
+
+  const handleDeletePost = async (postId: string) => {
+    if (!getMyPostIds().includes(postId)) {
+      showToast('自分が投稿した内容のみ削除できます');
+      return;
+    }
+
+    if (!window.confirm('この投稿を削除しますか？')) return;
+
+    setPosts((prev) => {
+      const next = prev.filter((item) => item.id !== postId);
+      try {
+        localStorage.setItem(STORAGE_KEYS.posts, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    removeMyPostId(postId);
+
+    if (activePostId === postId) {
+      setActivePostId(null);
+    }
+
+    await deletePostFromSupabase(postId);
+    showToast('投稿を削除しました！');
   };
 
   const handlePrefectureChange = (nextPref: string) => {
@@ -719,16 +757,6 @@ function removeMyPostId(postId: string) {
     setCustomTownCounty('');
     setChome('指定しない');
   };
-
-  const filteredPosts = useMemo(() => {
-    return posts.filter((post) => {
-      const matchesCat =
-        selectedCategory === 'すべて' || post.category === selectedCategory;
-      const searchableBlob = `${post.area} ${post.title} ${post.category} ${post.detailSpot}`;
-      const matchesQuery = matchesFlexibleSearch(searchQuery, searchableBlob);
-      return matchesCat && matchesQuery;
-    });
-  }, [posts, selectedCategory, searchQuery]);
 
   const handlePhotoFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -888,8 +916,8 @@ function removeMyPostId(postId: string) {
     e.preventDefault();
     if (!activePost || !chatInput.trim()) return;
     const msg: ChatMessage = {
-      id: `msg-${Date.now()}`,
-      sender: 'owner',
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sender: senderRole,
       text: chatInput.trim(),
       time: 'たった今',
     };
@@ -899,6 +927,11 @@ function removeMyPostId(postId: string) {
       )
     );
     setChatInput('');
+    showToast(
+      senderRole === 'finder'
+        ? '発見者（目撃者）としてメッセージを送信しました'
+        : '持ち主としてメッセージを送信しました'
+    );
   };
 
   const handleSendThanks = () => {
@@ -921,6 +954,7 @@ function removeMyPostId(postId: string) {
         p.id === activePost.id ? { ...p, status: 'つながった' } : p
       )
     );
+    setActivePostId(null);
     showToast('「ありがとう」を送りました（+10 善意pt）');
   };
 
@@ -1002,7 +1036,7 @@ function removeMyPostId(postId: string) {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 pt-5">
+      <main className="max-w-5xl mx-auto px-4 pt-5 space-y-6">
         {activeTab === 'search' && (
           <div className="space-y-5">
             <section className="bg-white rounded-3xl p-4 sm:p-5 border border-orange-100/90 shadow-xs space-y-4">
@@ -1027,7 +1061,7 @@ function removeMyPostId(postId: string) {
                       : 'bg-orange-50/70 text-stone-600 border-orange-100 hover:bg-orange-100/70'
                   }`}
                 >
-                  すべて ({posts.length})
+                  すべて ({activePostsCount})
                 </button>
                 {CATEGORIES.map((cat) => {
                   const meta = CATEGORY_META[cat];
@@ -1051,14 +1085,14 @@ function removeMyPostId(postId: string) {
               </div>
             </section>
 
-            {posts.length === 0 ? (
+            {activePostsCount === 0 ? (
               <div className="bg-white rounded-3xl p-10 text-center border border-orange-100 space-y-4">
                 <div className="w-14 h-14 rounded-2xl bg-orange-100 text-orange-500 flex items-center justify-center mx-auto">
                   <Camera className="w-7 h-7" />
                 </div>
                 <div className="space-y-1.5">
                   <p className="text-base font-extrabold text-stone-800">
-                    まだ目撃投稿がありません
+                    表示中の目撃投稿がありません
                   </p>
                   <p className="text-xs text-stone-500 max-w-md mx-auto leading-relaxed">
                     街で見かけた落とし物を、拾わずその場で3秒記録して持ち主へつなぎましょう。
@@ -1073,7 +1107,7 @@ function removeMyPostId(postId: string) {
                   <span>最初の目撃情報を投稿する</span>
                 </button>
               </div>
-            ) : filteredPosts.length === 0 ? (
+            ) : visiblePosts.length === 0 ? (
               <div className="bg-white rounded-3xl p-10 text-center border border-orange-100 space-y-2">
                 <p className="text-base font-bold text-stone-700">
                   条件に合う目撃情報が見つかりませんでした
@@ -1084,9 +1118,7 @@ function removeMyPostId(postId: string) {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                 {filteredPosts
-        .filter((post) => post.status !== 'つながった')
-        .map((post) => {
+                {visiblePosts.map((post) => {
                   const meta = CATEGORY_META[post.category];
                   const coverPhoto = post.photoUrls[0];
                   const extraPhotoCount = Math.max(0, post.photoUrls.length - 1);
@@ -1107,9 +1139,12 @@ function removeMyPostId(postId: string) {
                             className={`w-full h-full bg-gradient-to-br ${meta.placeholderClass} flex flex-col items-center justify-center gap-2 p-4`}
                           >
                             <div className="w-14 h-14 rounded-2xl bg-white/80 backdrop-blur-xs flex items-center justify-center shadow-xs">
-                              {React.cloneElement(meta.icon as React.ReactElement<{ className?: string }>, {
-                                className: 'w-7 h-7',
-                              })}
+                              {React.cloneElement(
+                                meta.icon as React.ReactElement<{ className?: string }>,
+                                {
+                                  className: 'w-7 h-7',
+                                }
+                              )}
                             </div>
                             <span className="text-xs font-bold bg-white/85 px-3 py-1 rounded-full text-stone-700">
                               拾わずその場で目撃記録
@@ -1141,17 +1176,18 @@ function removeMyPostId(postId: string) {
                           </span>
                         )}
                       </div>
-                      <div className="flex justify-end">
-  <button
-    type="button"
-    onClick={() => handleDeletePost(post.id)}
-    className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-bold hover:bg-rose-100"
-  >
-    削除
-  </button>
-</div>
 
-                      <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4">
+                      <div className="px-4 pt-2.5 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePost(post.id)}
+                          className="px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-bold hover:bg-rose-100"
+                        >
+                          削除
+                        </button>
+                      </div>
+
+                      <div className="p-4 sm:p-5 pt-2 flex-1 flex flex-col justify-between gap-4">
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <span
@@ -1198,7 +1234,7 @@ function removeMyPostId(postId: string) {
                             className="flex-1 py-2.5 px-3 rounded-2xl bg-gradient-to-r from-orange-400 to-rose-400 hover:from-orange-500 hover:to-rose-500 text-white text-xs font-extrabold transition shadow-xs flex items-center justify-center gap-1.5"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
-                            <span>照合・チャット</span>
+                            <span>照合・チャット ({post.messages.length})</span>
                           </button>
                         </div>
                       </div>
@@ -1207,6 +1243,58 @@ function removeMyPostId(postId: string) {
                 })}
               </div>
             )}
+
+            {/* 発見者・持ち主のメッセージ一覧（受信・送信ログを一目で確認できるセクション） */}
+            <section className="bg-white rounded-3xl p-4 sm:p-5 border border-orange-100 shadow-xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Inbox className="w-4 h-4 text-orange-500" />
+                  <h2 className="text-sm font-extrabold text-stone-800">
+                    メッセージ一覧（発見者・持ち主のやり取り）
+                  </h2>
+                </div>
+                <span className="text-[11px] font-bold text-stone-500">
+                  {allMessageThreads.length}件の投稿
+                </span>
+              </div>
+
+              {allMessageThreads.length === 0 ? (
+                <p className="text-xs text-stone-400 py-2">
+                  まだメッセージ履歴はありません。投稿の「照合・チャット」からやり取りできます。
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {allMessageThreads.map((thread) => {
+                    const lastMsg = thread.messages[thread.messages.length - 1];
+                    return (
+                      <div
+                        key={thread.postId}
+                        className="p-3 rounded-2xl bg-[#FFFDF9] border border-orange-100 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-xs font-extrabold text-stone-800 truncate">
+                            {thread.title}（{thread.area}）
+                          </p>
+                          <p className="text-xs text-stone-600 truncate">
+                            <span className="font-bold text-orange-600 mr-1">
+                              {lastMsg?.sender === 'finder' ? `発見者(${thread.finderName})` : '持ち主'}:
+                            </span>
+                            {lastMsg?.text}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openPostModal(thread.postId)}
+                          className="shrink-0 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold transition"
+                        >
+                          開く ({thread.messages.length})
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -1383,7 +1471,9 @@ function removeMyPostId(postId: string) {
                   {!isCustomCitySelected && (
                     <>
                       <div>
-                        <span className="block text-[10px] font-bold text-stone-500 mb-1">町・郡（選択肢）</span>
+                        <span className="block text-[10px] font-bold text-stone-500 mb-1">
+                          町・郡（選択肢）
+                        </span>
                         <select
                           value={townCounty}
                           onChange={(e) => {
@@ -1404,7 +1494,9 @@ function removeMyPostId(postId: string) {
                       </div>
 
                       <div>
-                        <span className="block text-[10px] font-bold text-stone-500 mb-1">町・郡（手入力OK）</span>
+                        <span className="block text-[10px] font-bold text-stone-500 mb-1">
+                          町・郡（手入力OK）
+                        </span>
                         <input
                           type="text"
                           value={customTownCounty}
@@ -1858,27 +1950,59 @@ function removeMyPostId(postId: string) {
                     {activePost.detailSpot}
                   </p>
                 </div>
-　　　　　　　　　<button
-      type="button"
-      onClick={() => activePost && handleDeletePost(activePost.id)}
-      className="mt-3 w-full py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold hover:bg-rose-100"
-    >
-      この投稿を削除する
-    </button>
+
+                <button
+                  type="button"
+                  onClick={() => activePost && handleDeletePost(activePost.id)}
+                  className="w-full py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold hover:bg-rose-100"
+                >
+                  この投稿を削除する
+                </button>
+
                 <div className="bg-white rounded-2xl p-3.5 border border-orange-100 space-y-3">
-                  <p className="text-xs font-extrabold text-stone-700">
-                    1対1チャット（発見者：{activePost.finderName}）
-                  </p>
-                  <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-stone-700">
+                      メッセージ一覧（発見者：{activePost.finderName}）
+                    </p>
+                    <div className="inline-flex rounded-xl bg-orange-50 p-0.5 border border-orange-200/70 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setSenderRole('owner')}
+                        className={`px-2 py-1 rounded-lg transition ${
+                          senderRole === 'owner'
+                            ? 'bg-orange-500 text-white'
+                            : 'text-stone-600'
+                        }`}
+                      >
+                        持ち主として送る
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSenderRole('finder')}
+                        className={`px-2 py-1 rounded-lg transition ${
+                          senderRole === 'finder'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-stone-600'
+                        }`}
+                      >
+                        発見者として送る
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                     {activePost.messages.map((m) => (
                       <div
                         key={m.id}
-                        className={`p-2.5 rounded-2xl text-xs max-w-[85%] ${
+                        className={`p-2.5 rounded-2xl text-xs max-w-[88%] ${
                           m.sender === 'owner'
                             ? 'ml-auto bg-orange-500 text-white'
-                            : 'bg-orange-50 text-stone-800 border border-orange-100'
+                            : 'bg-emerald-50 text-stone-800 border border-emerald-200/80'
                         }`}
                       >
+                        <p className="text-[10px] font-bold opacity-80 mb-0.5">
+                          {m.sender === 'owner' ? '持ち主' : `発見者（${activePost.finderName}）`}
+                        </p>
                         <p>{m.text}</p>
                         <span
                           className={`block text-[10px] mt-1 ${
@@ -1896,7 +2020,11 @@ function removeMyPostId(postId: string) {
                       type="text"
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="メッセージを送る..."
+                      placeholder={
+                        senderRole === 'finder'
+                          ? '発見者として返信・補足を書く...'
+                          : '持ち主としてメッセージを送る...'
+                      }
                       className="flex-1 px-3.5 py-2 rounded-xl bg-[#FFFDF9] border border-orange-200 text-xs focus:outline-none focus:ring-2 focus:ring-orange-300"
                     />
                     <button
