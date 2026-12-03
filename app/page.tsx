@@ -28,6 +28,55 @@ import {
   Image as ImageIcon,
   Tag,
 } from 'lucide-react';
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://czqjksvkhgmochxanhb.supabase.co";
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+
+async function fetchPostsFromSupabase() {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/posts?select=data&order=updated_at.desc`,
+    {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) return null;
+  const rows = await res.json();
+  return Array.isArray(rows) ? rows.map((r: { data: unknown }) => r.data) : null;
+}
+
+async function upsertPostToSupabase(post: { id: string }) {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+  await fetch(`${SUPABASE_URL}/rest/v1/posts?on_conflict=id`, {
+    method: "POST",
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      "Content-Type": "application/json",
+      Prefer: "resolution=merge-duplicates,return=minimal",
+    },
+    body: JSON.stringify({
+      id: post.id,
+      data: post,
+      updated_at: new Date().toISOString(),
+    }),
+  });
+}
+
+async function deletePostFromSupabase(postId: string) {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+  await fetch(`${SUPABASE_URL}/rest/v1/posts?id=eq.${encodeURIComponent(postId)}`, {
+    method: "DELETE",
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      Prefer: "return=minimal",
+    },
+  });
+}
 
 type Category =
   | '鍵'
@@ -479,6 +528,7 @@ export default function MikkeRelayPage() {
     if (!window.confirm('この投稿を削除しますか？')) return;
     setPosts((prev) => prev.filter((item) => item.id !== postId));
     if (activePostId === postId) {
+      deletePostFromSupabase(postId);
       setActivePostId(null);
     }
     setToastText('投稿を削除しました');
@@ -492,6 +542,11 @@ export default function MikkeRelayPage() {
       const savedSentThanks = localStorage.getItem(STORAGE_KEYS.sentThanks);
 
       if (savedPosts) setPosts(JSON.parse(savedPosts));
+      fetchPostsFromSupabase().then((remotePosts) => {
+      if (Array.isArray(remotePosts) && remotePosts.length > 0) {
+        setPosts(remotePosts as never);
+      }
+    });
       if (savedPoints) setPoints(Number(savedPoints) || 0);
       if (savedThanks) setThankYouLogs(JSON.parse(savedThanks));
       if (savedVerified) setVerifiedPostIds(JSON.parse(savedVerified));
@@ -510,6 +565,13 @@ export default function MikkeRelayPage() {
     if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEYS.posts, JSON.stringify(posts));
+      if (Array.isArray(posts)) {
+      posts.forEach((p: { id?: string }) => {
+        if (p && typeof p.id === "string") {
+          upsertPostToSupabase(p as { id: string });
+        }
+      });
+    }
       localStorage.setItem(STORAGE_KEYS.points, String(points));
       localStorage.setItem(STORAGE_KEYS.thanks, JSON.stringify(thankYouLogs));
       localStorage.setItem(STORAGE_KEYS.verified, JSON.stringify(verifiedPostIds));
